@@ -40,6 +40,17 @@ docker compose --env-file deploy/multiuser.env -f compose.multiuser.yaml up -d -
 
 存档菜单支持单档 JSON 与 ZIP。JSON 超过 64 MiB 时自动下载该存档的 ZIP，完整备份和单档 ZIP 的解压上限均为 256 MiB。
 
+大型存档可把旧回合的大字段归档到阿里云 OSS。使用禁止公共访问、启用服务端加密及版本控制的私有桶，按环境变量样板配置地域、桶、前缀和只读凭据文件。运行服务只需前缀内的 `oss:GetObject`，定时归档任务另需 `oss:PutObject`。
+
+```bash
+docker compose exec -T app python -m frx.archive_requests --all-users
+docker compose exec -T -e FRX_OSS_CREDENTIALS_FILE=/dev/stdin app \
+  python -m frx.archive_requests --all-users --apply --jobs 4 < /secure/frx-oss-writer.json
+docker compose exec -T app python -m frx.archive_requests --all-users --verify
+```
+
+归档会先读回核对，再更新 PostgreSQL。备份数据库时一并保留所引用的 OSS 对象。更换桶或回退前，暂停归档任务，再用 `--all-users --restore --apply` 分批写回至没有剩余归档。
+
 改 DOM、规则或接口后，可以用下列命令检查最小回归。
 
 ```sh

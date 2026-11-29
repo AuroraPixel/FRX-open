@@ -1366,7 +1366,7 @@ class TurnDesk:
     def known(self, ws, save, request_id):
         """A turn request seen before, answered again without playing it twice."""
         try:
-            attempt = ws.records.request(request_id)
+            attempt = ws.records.request(request_id, include_cold=False)
         except HTTPException:
             return None
         if attempt["archive"] != save.name:

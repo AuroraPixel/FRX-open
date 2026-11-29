@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from .card_snapshots import resolve_snapshot, unpack_snapshot
 from .card_store import CardRequest, state_digest
+from .request_oss import request_payloads
 from .request_policy import request_blocks_archive
 
 COMPRESSED = "最新回合已被深度总结压缩，请先展开对应总结，再撤回回合"
@@ -48,7 +49,9 @@ class CardTimeline:
         inflight = session.scalars(
             self.records.requests_of(name).where(CardRequest.status.in_(["generating", "ready"]))
         ).all()
-        if any(request.id != allowed_ready and request_blocks_archive(request) for request in inflight):
+        if any(
+            request.id != allowed_ready and request_blocks_archive(request) for request in inflight
+        ):
             raise HTTPException(409, "回合正在生成或结算，请先等待完成或停止")
         return row
 
@@ -252,7 +255,7 @@ class CardTimeline:
                 if log.get("frxRequestId")
                 else None
             )
-            context = attempt.context if attempt else None
+            context = request_payloads(attempt)[0] if attempt else None
             if context and "state" in context:
                 prefix = context.get("historyIds", [])
                 if [entry.get("id") for entry in logs[: len(prefix)]] != prefix:
