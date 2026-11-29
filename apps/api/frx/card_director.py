@@ -645,7 +645,7 @@ def update_director(records, name, archive_id, change):
     """
     with records.sessions.begin() as session:
         records.lock(session)
-        row = records.record(session, "archives", name, lock=True)
+        row = records.record(session, "archives", name, lock=True, lean=True)
         value = row.value if row else None
         if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
             return None
@@ -1891,7 +1891,7 @@ def write_play(records, name, archive_id, digest, play):
     is another one now."""
     with records.sessions.begin() as session:
         records.lock(session)
-        row = records.record(session, "archives", name, lock=True)
+        row = records.record(session, "archives", name, lock=True, lean=True)
         value = row.value if row else None
         data = value.get("data") if isinstance(value, dict) else None
         if not isinstance(data, dict) or data.get("archiveId") != archive_id:
@@ -2429,7 +2429,7 @@ class Director:
     def status(self, user_id, name, value=None):
         """The status object, or None when the save does not exist (run it in a thread)."""
         if value is None:
-            value = self.records(user_id).get("archives", name)["value"]
+            value = self.records(user_id).get("archives", name, lean=True)["value"]
         if not value:
             return None
         owned = self.server_owned()

@@ -1970,6 +1970,14 @@ def is_turn(log):
     )
 
 
+def history_numbers(replies, before=None, limit=10, request_id=None):
+    if request_id is not None:
+        return next((range(n, n + 1) for n, log in enumerate(replies, 1)
+                     if (log.get("frxRequestId") or log.get("id")) == request_id), range(1, 1))
+    end = min(len(replies), max(0, before - 1)) if before else len(replies)
+    return range(max(0, end - limit) + 1, end + 1)
+
+
 def snapshot_state(logs, log, field, fallback):
     """The full state a log keeps (frxStateSnapshot or frxBeforeSnapshot), else the tables of
     its stateSnapshot over the fallback state; None when it keeps neither."""
@@ -1981,8 +1989,11 @@ def snapshot_state(logs, log, field, fallback):
             resolved = None
         if isinstance(resolved, dict) and isinstance(resolved.get("state"), dict):
             return resolved["state"]
-    if field == "frxStateSnapshot" and log.get("stateSnapshot"):
-        return {**fallback, "currentState": tables_of(log["stateSnapshot"])}
+    tables = log.get("stateSnapshot")
+    if field == "frxStateSnapshot" and tables and not (
+        isinstance(tables, dict) and tables.get("codec") == KEPT
+    ):
+        return {**fallback, "currentState": tables_of(tables)}
     return None
 
 

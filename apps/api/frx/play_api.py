@@ -18,7 +18,7 @@ from .auth import User, current_user, login, model_quota
 from .life import life_of
 from .life_turns import calls_model
 from .play_errors import PlayError, invalid_input, not_found
-from .play_saves import find_save
+from .play_saves import find_history, find_save
 from .play_turns import TurnDesk
 from .workspace import Workspace, open_workspace
 
@@ -86,8 +86,7 @@ def play_router(store, runtime):
                     raise
                 limit = error
         try:
-            # a turn never reads the round snapshots a life save keeps beside it (the desk reads
-            # the save whole where a turn's history is told again)
+            # Starting a turn reads current state. Replaying one reads its own snapshot window.
             save = await save_of(ws, archive_id, lean=True)
         except PlayError:
             if limit is not None:
@@ -111,8 +110,9 @@ def play_router(store, runtime):
         archive_id: str, before: int | None = None, limit: int = 10,
         ws: Workspace = Depends(workspace),
     ):
-        save = await save_of(ws, archive_id)
-        page = await asyncio.to_thread(desk.page, ws, save, before, max(0, min(limit, 50)))
+        limit = max(0, min(limit, 50))
+        save, _ = await asyncio.to_thread(find_history, ws.records, archive_id, before, limit)
+        page = await asyncio.to_thread(desk.page, ws, save, before, limit)
         return M.TurnPage.model_validate(page).wire()
 
     @router.get("/saves/{archive_id}/turns/pending")
@@ -129,7 +129,7 @@ def play_router(store, runtime):
     async def events(
         archive_id: str, turn_id: str, after: int = 0, ws: Workspace = Depends(workspace)
     ):
-        save = await save_of(ws, archive_id)
+        save = await save_of(ws, archive_id, lean=True)
         run = desk.run(ws.user.id, turn_id)
         if run is None or run.archive_id != save.archive_id:
             raise not_found("这一回合的事件已经不在了，请重新读取")
@@ -140,7 +140,7 @@ def play_router(store, runtime):
         archive_id: str, turn_id: str, body: M.VersionRequest, request: Request,
         ws: Workspace = Depends(workspace),
     ):
-        save = await save_of(ws, archive_id)
+        save = await save_of(ws, archive_id, lean=True)
         attempt = await asyncio.to_thread(ws.records.request, turn_id)
         if attempt["archive"] != save.name:
             raise not_found("没有这一回合")
@@ -151,12 +151,12 @@ def play_router(store, runtime):
 
     @router.post("/saves/{archive_id}/turns/{turn_id}/cancel")
     async def cancel(archive_id: str, turn_id: str, ws: Workspace = Depends(workspace)):
-        save = await save_of(ws, archive_id)
+        save = await save_of(ws, archive_id, lean=True)
         return await desk.cancel(ws, save, turn_id)
 
     @router.post("/saves/{archive_id}/undo")
     async def undo(archive_id: str, body: M.UndoRequest, ws: Workspace = Depends(workspace)):
-        save = await save_of(ws, archive_id)
+        save = await save_of(ws, archive_id, lean=True)
         result = await desk.undo(ws, save, body.version, body.to_turn, body.pending_turn_id)
         return M.UndoResult.model_validate(result).wire()
 

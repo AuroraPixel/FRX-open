@@ -185,7 +185,7 @@ def play_read_router(store):
         """The next three years of the calendar of a save in the cultivation life (plan item
         14): the region's recurring events, the player's own and the director's, nearest
         first, each with the days left (the engine's calendar op)."""
-        save = await asyncio.to_thread(find_save, ws.records, archive_id)
+        save = await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
         if life_of(save) is None:
             raise refused(NO_CALENDAR)
         payload = {"mode": "life", "op": "calendar", "archive": save.value}
@@ -201,7 +201,7 @@ def play_read_router(store):
 
     async def life_view(archive_id, ws, op, answer):
         """An engine op of the life play that reads a save: refused for a save of the novel."""
-        save = await asyncio.to_thread(find_save, ws.records, archive_id)
+        save = await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
         if life_of(save) is None:
             raise refused(NOT_LIFE)
         result = await card_turns.run_engine({"mode": "life", "op": op, "archive": save.value})
@@ -273,12 +273,12 @@ def play_read_router(store):
 
     @router.get("/saves/{archive_id}/events")
     async def events(archive_id: str, ws: Workspace = Depends(workspace)):
-        save = await asyncio.to_thread(find_save, ws.records, archive_id)
+        save = await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
         return events_view(save).wire()
 
     @router.get("/saves/{archive_id}/news")
     async def news(archive_id: str, ws: Workspace = Depends(workspace)):
-        save = await asyncio.to_thread(find_save, ws.records, archive_id)
+        save = await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
         return news_view(save).wire()
 
     return router

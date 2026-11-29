@@ -186,7 +186,7 @@ def play_save_router(store, settings, runtime, jobs=None):
         """The next gate's preparation sheet (gameplay plan item 22), from the engine's gate op:
         `aids` (bag ids, comma separated, one a pill) prices those pills, and given empty (`?aids=`)
         no pills; without it the sheet counts the bag's, as many as count."""
-        save = await asyncio.to_thread(find_save, ws.records, archive_id)
+        save = await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
         if life_of(save.value) is None:
             raise refused(NOT_LIFE)
         given = None if aids is None else [
@@ -201,7 +201,7 @@ def play_save_router(store, settings, runtime, jobs=None):
 
     @router.post("/saves/{archive_id}/memory/rebuild", dependencies=[Depends(model_quota)])
     async def rebuild_memory(archive_id: str, ws: Workspace = Depends(workspace)):
-        save = await asyncio.to_thread(find_save, ws.records, archive_id)
+        save = await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
         scope = {
             "archive": save.name,
             "archive_id": save.archive_id,

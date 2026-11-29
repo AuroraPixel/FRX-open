@@ -84,7 +84,7 @@ def play_director_router(store, runtime, jobs=None):
         return director_view(status, save.value)
 
     async def save_of(ws, archive_id):
-        return await asyncio.to_thread(find_save, ws.records, archive_id)
+        return await asyncio.to_thread(find_save, ws.records, archive_id, lean=True)
 
     @router.get("/saves/{archive_id}/director")
     async def status(archive_id: str, ws: Workspace = Depends(workspace)):
@@ -126,7 +126,7 @@ def play_director_router(store, runtime, jobs=None):
         try:
             written = await asyncio.to_thread(
                 ws.records.write, "archives", save.name, with_guidance(save.value, wanted.text),
-                save.version, page_scope(save),
+                save.version, page_scope(save), lean=True,
             )
         except HTTPException as error:
             if error.status_code == 409:
