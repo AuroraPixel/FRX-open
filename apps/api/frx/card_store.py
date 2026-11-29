@@ -23,6 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from .card_settings import browser_setting
 from .card_snapshots import pack_snapshot
 from .card_turns import PILOT_SETTING, pilot_flag, reply_story
+from .request_oss import request_payloads
 from .request_policy import (
     GENERATION_LEASE_SECONDS,
     REPAIR_LEASE_SECONDS,
@@ -647,19 +648,21 @@ class CardStore:
                            "blockIds": [[block["id"], block["type"]] for block in blocks]}
             return True
 
-    def request(self, request_id):
+    def request(self, request_id, *, include_cold=True):
         with self.sessions() as session:
             row = self.attempt(session, request_id)
             if not row:
                 raise HTTPException(404, "回合请求不存在")
+            context, settlement = (request_payloads(row) if include_cold
+                                   else (row.context, row.settlement))
             return {
                 "id": row.id,
                 "archive": row.archive,
                 "status": row.status,
                 "response": row.response,
                 "seed": row.seed,
-                "settlement": copy.deepcopy(row.settlement),
-                "context": copy.deepcopy(row.context),
+                "settlement": copy.deepcopy(settlement),
+                "context": copy.deepcopy(context),
                 "lease_until": row.lease_until,
                 "created_at": row.created_at,
             }

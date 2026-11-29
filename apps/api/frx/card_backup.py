@@ -17,6 +17,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
+from sqlalchemy import func
 
 from .card_import import (
     FORMAT as SAVE_FORMAT,
@@ -34,6 +35,7 @@ from .card_settings import browser_setting, without_credentials
 from .card_snapshots import CODEC, pack_snapshot, unpack_snapshot
 from .card_store import CardRequest, state_digest
 from .play_places import PlaceBook, check_rows
+from .request_oss import REFERENCE, reference_of, request_payloads
 from .save_schema import Archive
 from .storage import now
 
@@ -96,24 +98,38 @@ def _rows(records, session, kind):
     return list(session.scalars(records.records_of(kind)))
 
 
-def package_of(records, session, row):
+def package_of(records, session, row, *, too_large="此存档的完整备份超过256MB"):
     """Read every domain of one save in the caller's consistent, locked transaction."""
     from .request_policy import request_blocks_archive
 
+    request_rows = records.requests_of(row.name)
+    # If just the cold bodies exceed the portable backup cap, reject before any downloads.
+    size = session.scalar(request_rows.with_only_columns(
+        func.sum(CardRequest.context[REFERENCE]["rawBytes"].as_integer())
+    ))
+    if size and size > LIMIT:
+        raise HTTPException(413, too_large)
     value = records.materialize(session, copy.deepcopy(row.value))
     if value is None:
         raise HTTPException(404, "存档不存在")
     identity = value["data"]["archiveId"]
     requests = []
-    for request in session.scalars(records.requests_of(value["name"])):
+    request_bytes = 0
+    for request in session.scalars(request_rows.execution_options(yield_per=1)):
         if request_blocks_archive(request):
             raise HTTPException(409, "请先完成或停止当前回合，再导出存档")
-        held = {name: copy.deepcopy(getattr(request, name)) for name in REQUEST_FIELDS}
+        context, settlement = request_payloads(request)
+        held = {name: copy.deepcopy(getattr(request, name)) for name in REQUEST_FIELDS
+                if name not in {"context", "settlement"}}
+        held.update(context=context, settlement=settlement)
         if held["status"] == "generating":
             held["status"] = "expired"
         elif held["status"] == "repairing":
             held["status"] = "pending"
         held["lease_until"] = None
+        request_bytes += len(encoded(held))
+        if request_bytes > LIMIT:
+            raise HTTPException(413, too_large)
         requests.append(held)
     art = records.record(session, "play_art", identity)
     art_value = copy.deepcopy(art.value) if art is not None and art.value else {}
@@ -194,6 +210,8 @@ def validate_package(package):
             if any(request[key] is not None and not isinstance(request[key], dict)
                    for key in ("context", "settlement")):
                 raise ValueError
+            if reference_of(request["context"]):
+                raise ValueError
             datetime.fromisoformat(request["created_at"])
         for log in value["data"]["logs"]:
             if log.get("frxRequestId") and log["frxRequestId"] not in seen:
@@ -235,7 +253,8 @@ def export_backup(records, archive_name=None, *, archive_id=None):
                 query = query.where(Archive.name == archive_name)
             if archive_id is not None:
                 query = query.where(Archive.archive_id == archive_id)
-            archives = [package_of(records, session, row) for row in session.scalars(query)]
+            archives = [package_of(records, session, row, too_large=too_large)
+                        for row in session.scalars(query)]
             if not archives:
                 raise HTTPException(404, "没有可备份的存档")
             names = {archive["archive"]["name"] for archive in archives}
