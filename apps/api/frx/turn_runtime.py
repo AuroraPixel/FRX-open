@@ -1128,7 +1128,7 @@ async def repair_pilot(runtime, records, user_id, request_id, attempt, saved):
             storyReplacement={"content": content, "branchContent": branches},
         )
         committed = records.commit_retry(
-            str(request_id), saved["version"], result, lease, final
+            str(request_id), saved["version"], result, lease, final, lean=True
         )
         runtime.director.after_commit(user_id, attempt["archive"])
         return committed
@@ -1282,7 +1282,9 @@ async def _repair_turn(runtime, records, user_id, request_id):
             raise HTTPException(422, "修复后的指令仍无效，原始正文和状态已保留")
         story_receipts(result)
         result["repairResponse"] = repaired
-        committed = records.commit_retry(str(request_id), saved["version"], result, lease)
+        committed = records.commit_retry(
+            str(request_id), saved["version"], result, lease, lean=True,
+        )
         runtime.director.after_commit(user_id, attempt["archive"])
         return committed
 

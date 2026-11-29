@@ -249,18 +249,17 @@ class CardStore:
         if attempt.archive != row.key:
             raise HTTPException(409, "回合属于另一存档")
         before = result.get("beforeStateHash")
-        if before and state_digest(row.value["data"]["state"]) != before:
+        state_before = row.state.value
+        if before and state_digest(state_before) != before:
             raise HTTPException(409, "生成期间存档已变化，原始回复已保留，请重新读档")
         final = value["data"]["logs"][-1]
         context = attempt.context or {}
         prefix = context.get("historyIds")
         if (
             prefix is not None
-            and [entry.get("id") for entry in row.value["data"].get("logs", [])[: len(prefix)]]
-            != prefix
+            and [entry.log_id for entry in row.logs[:len(prefix)]] != prefix
         ):
             raise HTTPException(409, "回合历史已回溯，迟到结果未写入")
-        state_before = copy.deepcopy(row.value["data"]["state"])
         avatar_key = self.avatar_key(row.key)
         avatar_before = context.get("playerAvatar", self.setting_value(session, avatar_key))
         final["frxBeforeSnapshot"] = pack_snapshot(
@@ -335,8 +334,7 @@ class CardStore:
         data = value.get("data")
         if not isinstance(data, dict):
             return
-        held = stored.get("data")
-        held = held.get("frxDirector") if isinstance(held, dict) else None
+        held = (stored or {}).get("frxDirector")
         if held is None:
             data.pop("frxDirector", None)
         else:
@@ -346,14 +344,12 @@ class CardStore:
         if not scope:
             return
         bound = self.record(session, "archives", scope["archive"])
-        data = bound.value.get("data", {}) if bound and bound.value else {}
-        log = next((entry for entry in data.get("logs", [])
-                    if entry.get("id") == scope.get("log_id")), None)
+        log_id = scope.get("log_id")
         if (
-            not data
-            or data.get("archiveId") != scope.get("archive_id")
-            or data.get("frxTimelineEpoch", "") != scope.get("epoch", "")
-            or (scope.get("log_id") and log is None)
+            not bound or bound.deleted
+            or bound.archive_id != scope.get("archive_id")
+            or (bound.data_meta or {}).get("frxTimelineEpoch", "") != scope.get("epoch", "")
+            or (log_id and not any(log.log_id == log_id for log in bound.logs))
         ):
             raise HTTPException(409, "任务所属回合已回溯或存档已变化，迟到结果未写入")
         if collection == "archives" and key != scope["archive"]:
@@ -420,8 +416,8 @@ class CardStore:
                     for log in value.get("data", {}).get("logs", []):
                         if isinstance(log.get("frxStateSnapshot"), dict):
                             log.pop("worldMapSnapshot", None)
-                    if row is not None and isinstance(row.value, dict):
-                        self.keep_director(value, row.value)
+                    if row is not None and not row.deleted:
+                        self.keep_director(value, row.data_meta)
                 if str(value.get(COLLECTIONS[collection])) != key:
                     raise HTTPException(422, "记录标识与地址不一致")
                 if collection == "archives":
@@ -436,11 +432,11 @@ class CardStore:
                     if attempt and attempt.status == "committed":
                         previous = [
                             entry
-                            for entry in row.value["data"].get("logs", [])
-                            if entry.get("frxRequestId") == request_id
+                            for entry in row.logs
+                            if (entry.extra or {}).get("frxRequestId") == request_id
                         ]
                         if previous and (
-                            final.get("id") != previous[0].get("id")
+                            final.get("id") != previous[0].log_id
                             or sum(entry.get("frxRequestId") == request_id for entry in logs) > 1
                         ):
                             raise HTTPException(409, "此回合已保存，重复回复未再次应用")
@@ -457,15 +453,15 @@ class CardStore:
                         old_log = next(
                             (
                                 entry
-                                for entry in row.value["data"]["logs"]
-                                if entry.get("frxRequestId") == request_id
+                                for entry in row.logs
+                                if (entry.extra or {}).get("frxRequestId") == request_id
                             ),
                             None,
                         )
-                        if value["data"]["state"] != row.value["data"]["state"]:
+                        if value["data"]["state"] != row.state.value:
                             raise HTTPException(409, "请先重试结算或撤回待结算回合")
                         if old_log:
-                            value["data"]["logs"][-1] = copy.deepcopy(old_log)
+                            value["data"]["logs"][-1] = old_log.value(lean=True, keep_tables=False)
             if row:
                 if collection == "archives" and value and scope:
                     logs = value.get("data", {}).get("logs", [])
@@ -527,12 +523,12 @@ class CardStore:
                     raise HTTPException(409, "请求编号已用于另一行动或存档")
                 return dict(status=row.status, response=row.response, seed=row.seed)
             saved = self.record(session, "archives", archive)
-            if not saved or not saved.value:
+            if not saved or saved.deleted:
                 raise HTTPException(404, "存档不存在")
-            logs = saved.value.get("data", {}).get("logs", []) if saved and saved.value else []
+            logs = saved.logs
             # Actions refused while a turn waits are saved unanswered after it, so look past them.
-            last_reply = next((log for log in reversed(logs) if log.get("type") == "ai"), None)
-            if last_reply and last_reply.get("frxPending"):
+            last_reply = next((log for log in reversed(logs) if log.kind == "ai"), None)
+            if last_reply and (last_reply.extra or {}).get("frxPending"):
                 raise HTTPException(409, "上一回合仍待结算，请先重试结算或撤回")
             inflight = session.scalars(
                 self.requests_of(archive).where(
@@ -547,49 +543,43 @@ class CardStore:
                 if attempt.status == "repairing":
                     raise HTTPException(409, "上一回合仍待结算，请先重试结算或撤回")
                 attempt.status = "expired"
-            context = None
-            if saved and saved.value:
-                state = saved.value["data"]["state"]
-                if "snapshot" in payload and payload["snapshot"] != state["currentState"]:
-                    raise HTTPException(409, "当前页面状态已过期，请重新读档后行动")
-                history = logs[:-1] if logs and logs[-1].get("type") == "user" else logs
-                turn_action = payload.get("turn_action")
-                if turn_action is None:
-                    user_input = payload.get("user_input", "")
-                    # Older card pages embed the current action after the assembled prompt.
-                    marker = "{{setvar::玩家输入::"
-                    if marker in user_input:
-                        user_input = user_input.rsplit(marker, 1)[1].removesuffix("}}")
-                    turn_action = {"text": user_input, "items": []}
-                knowledge = (
-                    self.setting_value(session, "CULTIVATION_KNOWLEDGE_SEARCH_API_CONFIG_V2") or {}
-                )
-                context = {
-                    "state": copy.deepcopy(state),
-                    "turnAction": turn_action,
-                    "pilot": pilot_flag(
-                        self.setting_value(session, PILOT_SETTING),
-                        saved.value,
-                        archive,
-                        default=pilot_default,
-                    ),
-                    "playerAvatar": self.setting_value(session, self.avatar_key(archive)),
-                    "historyIds": [log.get("id") for log in history],
-                    "userLogId": logs[-1].get("id")
-                    if logs and logs[-1].get("type") == "user"
-                    else None,
-                    "knowledge": {
-                        "knowledgeBaseEnabled": bool(knowledge.get("knowledgeBaseEnabled")),
-                        "attachBiographyToSnapshot": knowledge.get(
-                            "attachBiographyToSnapshot", True
-                        ),
-                        "worldBookSearchDepth": knowledge.get("worldBookSearchDepth", 5),
-                    },
-                }
-                if payload.get("play_request") is not None:
-                    # The new interface's request (words, option, action chips), so a retry
-                    # after the turn's run is gone still sends the same.
-                    context["playRequest"] = copy.deepcopy(payload["play_request"])
+            if saved.state is None:
+                raise HTTPException(422, "存档当前状态缺失")
+            state = saved.state.value
+            if "snapshot" in payload and payload["snapshot"] != state["currentState"]:
+                raise HTTPException(409, "当前页面状态已过期，请重新读档后行动")
+            last_user = logs[-1] if logs and logs[-1].kind == "user" else None
+            history = logs[:-1] if last_user else logs
+            turn_action = payload.get("turn_action")
+            if turn_action is None:
+                user_input = payload.get("user_input", "")
+                marker = "{{setvar::玩家输入::"
+                if marker in user_input:
+                    user_input = user_input.rsplit(marker, 1)[1].removesuffix("}}")
+                turn_action = {"text": user_input, "items": []}
+            knowledge = (
+                self.setting_value(session, "CULTIVATION_KNOWLEDGE_SEARCH_API_CONFIG_V2") or {}
+            )
+            context = {
+                "state": state,
+                "turnAction": turn_action,
+                "pilot": pilot_flag(
+                    self.setting_value(session, PILOT_SETTING),
+                    {"data": {"archiveId": saved.archive_id}},
+                    archive,
+                    default=pilot_default,
+                ),
+                "playerAvatar": self.setting_value(session, self.avatar_key(archive)),
+                "historyIds": [log.log_id for log in history],
+                "userLogId": last_user.log_id if last_user else None,
+                "knowledge": {
+                    "knowledgeBaseEnabled": bool(knowledge.get("knowledgeBaseEnabled")),
+                    "attachBiographyToSnapshot": knowledge.get("attachBiographyToSnapshot", True),
+                    "worldBookSearchDepth": knowledge.get("worldBookSearchDepth", 5),
+                },
+            }
+            if payload.get("play_request") is not None:
+                context["playRequest"] = copy.deepcopy(payload["play_request"])
             seed = seed or self.new_seed()
             session.add(
                 CardRequest(
@@ -703,15 +693,15 @@ class CardStore:
                 "lastRepairErrors": copy.deepcopy(errors),
             }
 
-    def commit_retry(self, request_id, version, result, lease, response=None):
+    def commit_retry(self, request_id, version, result, lease, response=None, *, lean=False):
         with self.sessions.begin() as session:
             self.lock(session)
             attempt = self.attempt(session, request_id, lock=True)
             if (not attempt or attempt.status != "repairing" or attempt.lease_until != lease
                     or lease_expired(attempt)):
                 raise HTTPException(409, "结算请求已变化，迟到结果未写入")
-            row = self.record(session, "archives", attempt.archive, lock=True)
-            if not row or not row.value or row.version != version:
+            row = self.record(session, "archives", attempt.archive, lock=True, lean=lean)
+            if not row or row.deleted or row.version != version:
                 raise HTTPException(409, "修复期间存档已变化，请重新读取")
             value = copy.deepcopy(row.value)
             final = value["data"]["logs"][-1]
@@ -723,8 +713,9 @@ class CardStore:
             attempt.lease_until = None
             if response is not None:
                 attempt.response = response
-            envelope = self.envelope(row)
-            self.materialize(session, envelope["value"])
+            envelope = self.envelope(row, False)
+            if not lean:
+                self.materialize(session, envelope["value"])
             return {**envelope, "authoritative": True}
 
     def finish_variables(self, request_id, result):

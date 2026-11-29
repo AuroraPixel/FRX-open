@@ -64,6 +64,7 @@ from .play_blocks import (
     chronicle_block,
     chronicle_entries,
     history,
+    history_numbers,
     is_turn,
     options_block,
     perks_on_offer,
@@ -74,7 +75,7 @@ from .play_blocks import (
     turn_blocks,
 )
 from .play_errors import STATUS, PlayError, conflict_code
-from .play_saves import art_of, find_save, places_of
+from .play_saves import art_of, find_history, find_save, places_of
 from .play_state import SCENE_ON, Save, change_basis, place_reading, state_view
 from .request_policy import GENERATION_SECONDS, request_blocks_archive
 from .turn_runtime import (
@@ -1160,25 +1161,26 @@ def turn_requests(records, name, request_ids=None):
     """The save's turn requests by id, with what the history reads from them: the settlement,
     and for a turn the new interface sent, the words, option and chips it was sent with and the
     ids its finished turn gave its blocks."""
-    query = records.requests_of(name)
+    query = records.requests_of(name).with_only_columns(
+        CardRequest.id, CardRequest.status, CardRequest.settlement["receipts"],
+        CardRequest.settlement["bountyCorrection"], CardRequest.context["playRequest"],
+        CardRequest.context["blockIds"],
+    )
     if request_ids is not None:
         if not request_ids:
             return {}
         query = query.where(CardRequest.id.in_(request_ids))
     with records.sessions() as session:
-        rows = session.scalars(query).all()
         found = {}
-        for row in rows:
-            entry = {"id": row.id, "status": row.status,
-                     "settlement": copy.deepcopy(row.settlement)}
-            context = row.context if isinstance(row.context, dict) else {}
-            played = context.get("playRequest")
+        for identity, status, receipts, correction, played, block_ids in session.execute(query):
+            entry = {"id": identity, "status": status,
+                     "settlement": {"receipts": receipts, "bountyCorrection": correction}}
             if isinstance(played, dict):
                 entry["played"] = {key: copy.deepcopy(played[key])
                                    for key in ("input", "option", "queue", "act") if key in played}
-            if isinstance(context.get("blockIds"), list):
-                entry["blockIds"] = copy.deepcopy(context["blockIds"])
-            found[row.id] = entry
+            if isinstance(block_ids, list):
+                entry["blockIds"] = block_ids
+            found[identity] = entry
         return found
 
 
@@ -1376,12 +1378,8 @@ class TurnDesk:
             run.emit("done", turn=turn, version=save.version)
             run.finish("pending")
             return run
-        # its turn told again from the history: the save whole, its round snapshots and all
-        save = find_save(ws.records, save.archive_id)
+        save, turn = self.read_turn(ws, save.archive_id, request_id)
         run = TurnRun(ws.user.id, save, request_id, 0, {})
-        turn = next((t for t in history(save.name, save.value, turn_requests(
-            ws.records, save.name), places_of(ws.records, save, keep=False))
-            if t["id"] == request_id), None)
         run.no = turn["no"] if turn else turn_count(save.data["logs"]) + 1
         run.emit("turn", turn={"id": request_id, "no": run.no})
         if turn:
@@ -1747,7 +1745,7 @@ class TurnDesk:
                 await asyncio.to_thread(CardTimeline(ws.records).undo, save.name, save.version)
             except HTTPException as error:
                 raise turn_error(error) from None
-        taken_back = await asyncio.to_thread(find_save, ws.records, save.archive_id)
+        taken_back = await asyncio.to_thread(find_save, ws.records, save.archive_id, True)
         seed = (REROLL_PREFIX + ws.records.new_seed()
                 if life_of(taken_back.value) is not None else None)
         return await self.start(ws, taken_back, str(uuid4()),
@@ -1859,11 +1857,11 @@ class TurnDesk:
         logs = committed["value"]["data"]["logs"]
         if enqueue and not logs[-1].get("frxPending"):
             self.jobs.enqueue(ws, run.name, run.request_id, logs[-1]["id"])
-        # A recovery commits through the lean path; history needs the referenced snapshots.
-        repaired = await asyncio.to_thread(find_save, ws.records, run.archive_id)
-        turns = history(run.name, repaired.value, turn_requests(ws.records, run.name),
-                        places_of(ws.records, repaired))
-        finished = next(turn for turn in turns if turn["id"] == run.request_id)
+        _, finished = await asyncio.to_thread(
+            self.read_turn, ws, run.archive_id, run.request_id, keep_place=True,
+        )
+        if finished is None:
+            raise TurnError("not_found", "没有这一回合", 404)
         for block in finished["blocks"]:
             run.emit("block", block=block)
         try:
@@ -1933,15 +1931,23 @@ class TurnDesk:
 
     # ------------------------------------------------------------ reading
 
+    def read_turn(self, ws, archive_id, request_id, *, keep_place=False):
+        save, numbers = find_history(ws.records, archive_id, request_id=request_id)
+        if not numbers:
+            return save, None
+        turns = history(save.name, save.value, turn_requests(ws.records, save.name, {request_id}),
+                        places_of(ws.records, save, keep=keep_place), numbers=numbers)
+        return save, next(iter(turns), None)
+
     def page(self, ws, save, before=None, limit=10):
         replies = [log for log in save.data["logs"] if is_turn(log)]
-        end = min(len(replies), max(0, before - 1)) if before else len(replies)
-        start = max(0, end - limit)
-        if start == end:
+        numbers = history_numbers(replies, before, limit)
+        start, end = numbers.start - 1, numbers.stop - 1
+        if not numbers:
             return {"turns": [], "more": start > 0}
         ids = {log["frxRequestId"] for log in replies[start:end] if log.get("frxRequestId")}
         turns = history(save.name, save.value, turn_requests(ws.records, save.name, ids),
-                        places_of(ws.records, save, keep=False), numbers=range(start + 1, end + 1))
+                        places_of(ws.records, save, keep=False), numbers=numbers)
         return {"turns": turns, "more": start > 0}
 
     def pending(self, ws, save):
@@ -1967,9 +1973,12 @@ class TurnDesk:
                             "blocks": [notice], "at": row.created_at}
         last = next((log for log in reversed(logs) if is_turn(log)), None)
         if last and last.get("frxPending"):
-            save = find_save(ws.records, save.archive_id)
-            return history(save.name, save.value, turn_requests(ws.records, save.name),
-                           places_of(ws.records, save, keep=False))[-1]
+            if request_id := last.get("frxRequestId"):
+                return self.read_turn(ws, save.archive_id, request_id)[1]
+            save, numbers = find_history(ws.records, save.archive_id, limit=1)
+            turns = history(save.name, save.value, looks=places_of(ws.records, save, keep=False),
+                            numbers=numbers)
+            return next(iter(turns), None)
         return None
 
     @staticmethod

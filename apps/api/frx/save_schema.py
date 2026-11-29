@@ -719,17 +719,19 @@ def archive_value(row, lean=False):
                               for at, log in enumerate(logs)]}}
 
 
-def materialize_value(session, user_id, value):
-    if not value:
-        return value
-    stubs = [(log, field) for log in value["data"].get("logs", [])
-             for field in SNAPSHOT_FIELDS if is_kept(log.get(field))]
+def materialize_logs(session, user_id, logs, fields=SNAPSHOT_FIELDS):
+    stubs = [(log, field) for log in logs for field in fields if is_kept(log.get(field))]
     digests = {log[field]["sha256"] for log, field in stubs}
     found = snapshot_payloads(session, user_id, digests)
     if digests - found.keys():
         raise missing_snapshot()
     for log, field in stubs:
         log[field] = clone(found[log[field]["sha256"]])
+
+
+def materialize_value(session, user_id, value):
+    if value:
+        materialize_logs(session, user_id, value["data"].get("logs", []))
     return value
 
 

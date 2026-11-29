@@ -5,13 +5,14 @@ import copy
 
 from sqlalchemy import select
 
+from .card_snapshots import REFERENCE, SERVER_FIELDS, TABLES
 from .card_store import CardRequest
 from .play_art import ArtStore, fill_portraits
 from .play_errors import PlayError, not_found
 from .play_places import PlaceBook
 from .play_state import Save, place_reading, save_summary, summary_fields
 from .request_policy import request_blocks_archive
-from .save_schema import Archive, ArchiveArt, archive_value
+from .save_schema import Archive, ArchiveArt, archive_value, materialize_logs
 
 # Request rows that mean a turn is running or waits to be settled (card_store.begin_request).
 LIVE = ("generating", "ready", "repairing", "pending")
@@ -29,6 +30,38 @@ def find_save(records, archive_id, lean=False):
         if row is None or row.deleted:
             raise not_found()
         return Save(row.key, row.version, archive_value(row, lean=lean))
+
+
+def find_history(records, archive_id, before=None, limit=10, *, request_id=None):
+    """Project a history page and its predecessor from one consistent read of the save."""
+    from .play_blocks import history_numbers, is_turn
+
+    with records.sessions() as session:
+        records.read_lock(session)
+        row = session.scalar(
+            records.records_of("archives").where(Archive.archive_id == archive_id)
+        )
+        if row is None or row.deleted:
+            raise not_found()
+        value = archive_value(row, lean=True)
+        logs = value["data"]["logs"]
+        replies = [log for log in logs if is_turn(log)]
+        numbers = history_numbers(replies, before, limit, request_id)
+        if numbers:
+            selected = replies[max(numbers.start - 2, 0):numbers.stop - 1]
+            fields = (*SERVER_FIELDS, TABLES)
+            materialize_logs(session, row.user_id, selected, fields)
+            # A turn's before snapshot can refer to an earlier reply with the same state.
+            by_id = {log.get("id"): log for log in logs}
+            for log in selected:
+                for field in SERVER_FIELDS:
+                    held = log.get(field)
+                    if not isinstance(held, dict) or held.get("codec") != REFERENCE:
+                        continue
+                    source = by_id.get(held.get("log"))
+                    if source is not None and held.get("field") in SERVER_FIELDS:
+                        materialize_logs(session, row.user_id, [source], (held["field"],))
+        return Save(row.key, row.version, value), numbers
 
 
 def art_of(records, save, also=None):
