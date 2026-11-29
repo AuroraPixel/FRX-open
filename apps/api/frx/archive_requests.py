@@ -101,6 +101,9 @@ def transfer(records, *, name=None, keep_recent=40, min_age_hours=0, limit=100,
              apply=False, restore=False, verify=False, jobs=1):
     report = {"eligible": 0, "updated": 0, "changed_during_transfer": 0, "oss_bytes": 0}
     candidates = request_ids(records, name, keep_recent, restore or verify, min_age_hours)
+    if apply or verify:
+        # Load credentials once before workers can race on a credentials file such as stdin.
+        oss_store()
     with ThreadPoolExecutor(max_workers=jobs) as executor:
         while room := min(jobs, limit - report["eligible"]):
             batch = list(islice(candidates, room))
