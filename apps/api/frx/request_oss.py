@@ -70,7 +70,14 @@ class RequestOSS:
                 bucket=self.bucket, key=self.key(user_id, request_id, digest),
             ))
             with result.body as stream:
-                return stream.read(size + 1)
+                if result.content_length != size:
+                    raise storage_error()
+                body = bytearray()
+                for chunk in stream.iter_bytes(block_size=64 * 1024):
+                    if len(body) + len(chunk) > size:
+                        raise storage_error()
+                    body.extend(chunk)
+                return bytes(body)
         except Exception:
             raise storage_error() from None
 

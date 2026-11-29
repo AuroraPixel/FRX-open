@@ -1,6 +1,8 @@
 """Cold turn bodies stay recoverable through the normal save paths."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -169,3 +171,23 @@ def test_oversized_cold_backup_stops_before_downloading_objects(cards, monkeypat
     with pytest.raises(HTTPException) as failure:
         export_backup(records, "long")
     assert failure.value.status_code == 413 and bucket.reads == reads
+
+
+
+def test_oss_get_uses_the_sdk_chunk_iterator_and_bounds_the_read():
+    class Stream:
+        def iter_bytes(self, *, block_size):
+            assert block_size == 64 * 1024
+            yield b"one"
+            yield b"two"
+
+    store = request_oss.RequestOSS.__new__(request_oss.RequestOSS)
+    store.prefix, store.bucket = "test", "test-bucket"
+    store.sdk = SimpleNamespace(GetObjectRequest=SimpleNamespace)
+    result = SimpleNamespace(content_length=6, body=nullcontext(Stream()))
+    store.client = SimpleNamespace(get_object=lambda request: result)
+    assert store.get("player", "turn", "digest", 6) == b"onetwo"
+    result.content_length = 4
+    with pytest.raises(HTTPException) as failure:
+        store.get("player", "turn", "digest", 4)
+    assert failure.value.status_code == 503
