@@ -176,7 +176,9 @@ const sameName = (a, b) => typeof a === 'string' && typeof b === 'string' && !!a
 function answers(env, rule, event) {
   if (rule.kind === 'show' || rule.kind === 'hand') return sameName(event.item, rule.item);
   if (rule.kind === 'bribe') return Number(event.stones) >= rule.stones;
-  if (rule.kind === 'settle') return event.person === rule.person || personName(env, event.person) === rule.person;
+  if (rule.kind === 'settle') {
+    return event.person === rule.person || (event.personName ?? personName(env, event.person)) === rule.person;
+  }
   if (rule.kind === 'task') return event.task === rule.task;
   return true;
 }

@@ -30,12 +30,14 @@ from .card_turns import StoryFilter, tidy_reply, tool_capable
 from .gateway import ModelFailure
 from .life import life_of
 from .life_turns import (
+    CRAFT_GUIDANCE,
     ENCOUNTER_ON,
     FIGHT_ON,
     NOT_LIFE,
     OPENING_ON,
     annals_of,
     close_reported,
+    craft_input,
     elaborate_stream,
     engine_report,
     fight_end_of,
@@ -46,6 +48,7 @@ from .life_turns import (
     life_pilot_stream,
     life_stream,
     move_words,
+    named_craft,
     protected_action,
     realm_args,
     run_verb,
@@ -1314,6 +1317,8 @@ class TurnDesk:
                     fresh = await life_op(save.value, "card-preview", {}, [], "view", {})
                     selection = {**play, "cards": (fresh.get("view") or {}).get("cards", cards)}
                 card = picked_card(selection, index)
+                if craft_input(card["title"]):
+                    raise TurnError("refused", CRAFT_GUIDANCE)
                 await asyncio.to_thread(check_can_play, ws.records, save.name, save.value)
                 if not self.runtime.profiles.load("default").model:
                     raise TurnError("model_not_configured", "请先在模型连接中配置模型", 400)
@@ -1324,9 +1329,13 @@ class TurnDesk:
                 if play is not None and (guide := protected_action(words)):
                     raise TurnError("refused", guide + "本次行动未执行，材料未消耗。")
                 verb = None
-                if play is not None and not play.get("scene") and not play.get("opening") and (
-                    words and not (request.get("option") or request.get("queue"))
-                ):
+                standing = play is not None and not (play.get("scene") or play.get("opening"))
+                standalone = words and not (request.get("option") or request.get("queue"))
+                if play is not None and craft_input(words):
+                    verb = named_craft(words) if standing and standalone else None
+                    if verb is None:
+                        raise TurnError("refused", CRAFT_GUIDANCE + "本次行动未消耗材料。")
+                elif standing and standalone:
                     # Words that say 修炼 or 调息 and nothing else are that verb (item 12).
                     verb = await free_verb(save.value, words, request_id)
                 if verb is not None:

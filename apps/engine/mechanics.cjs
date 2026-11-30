@@ -1930,7 +1930,7 @@ function heldMatch(value) {
 }
 
 function investigationGoal(text) {
-  const match = plain(text).match(/(?:查明|查清|打听明晰|打听清楚|调查清楚)([^。；！？，,]{6,})/);
+  const match = plain(text).match(/(?:查明|查清|查实|打听明晰|打听清楚|调查清楚)([^。；！？，,]{6,})/);
   return match?.[1].replace(/[\s《》「」『』]/g, '') || '';
 }
 
@@ -1960,6 +1960,15 @@ function recordChapterEvidence(play, plot, before, after, receipts) {
   });
   if (inquiries.length) evidence.inquiries = inquiries;
   if (evidence.stones !== undefined || inquiries.length || play.chapterEvidence) play.chapterEvidence = evidence;
+}
+
+function completedThreadQuote(env, condition) {
+  const { threadId, quote } = condition.evidence || {};
+  if (typeof threadId !== 'string' || !/^T\d+$/.test(threadId)
+      || typeof quote !== 'string' || quote.length < 4) return '';
+  const history = Array.isArray(env.play?.threadHistory) ? env.play.threadHistory : [];
+  return history.some(entry => entry?.id === threadId && entry.status === 'completed'
+    && typeof entry.result === 'string' && entry.result.includes(quote)) ? quote : '';
 }
 
 function conditionStatus(env, c, condition, evidence = {}) {
@@ -1998,7 +2007,11 @@ function conditionStatus(env, c, condition, evidence = {}) {
       }
       // A learned cultivation method counts as holding a 功法.
       if (bare(value) === '功法' && c.technique.name && !names.has(c.technique.name)) { have += 1; names.add(c.technique.name); }
-      return done(have >= want, have ? `有${[...names].map(name => `「${name}」`).join('、')}共${have}件` : `没有「${value}」`);
+      const mark = done(have >= want, have ? `有${[...names].map(name => `「${name}」`).join('、')}共${have}件` : `没有「${value}」`);
+      if (env.play && !have && !HELD_KINDS[bare(value)] && !require('./life/goods.cjs').lookup(value)) {
+        mark.needsSource = true;
+      }
+      return mark;
     }
     case '到达': {
       const place = placeOf(env.state);
@@ -2030,7 +2043,10 @@ function conditionStatus(env, c, condition, evidence = {}) {
     }
     case '任务': {
       const quests = Object.values(env.state['6'] || {}).filter(row => row && value && rowName(row).includes(value));
-      if (!quests.length) return done(false, `没有标题含「${value}」的任务`);
+      if (!quests.length) {
+        const quote = completedThreadQuote(env, condition);
+        return { ...done(!!quote, quote || `没有标题含「${value}」的任务`), questMissing: true };
+      }
       const finished = quests.find(row => /已完成|已达成|^完成/.test(plain(row['5'])) && !/未完成/.test(plain(row['5'])));
       return done(!!finished, finished ? `任务「${rowName(finished)}」已完成` : `任务「${rowName(quests[0])}」${plain(quests[0]['5']) || '进行中'}`);
     }
@@ -2044,13 +2060,8 @@ function conditionStatus(env, c, condition, evidence = {}) {
     }
     case '其他': {
       if (evidence.inquiries?.includes(value)) return done(true, '本章的调查检定已成功');
-      const { threadId, quote } = condition.evidence || {};
-      if (typeof threadId !== 'string' || !/^T\d+$/.test(threadId)
-          || typeof quote !== 'string' || quote.length < 4) return done(null, '');
-      const history = Array.isArray(env.play?.threadHistory) ? env.play.threadHistory : [];
-      const proof = history.find(entry => entry?.id === threadId && entry.status === 'completed'
-        && typeof entry.result === 'string' && entry.result.includes(quote));
-      return proof ? done(true, quote) : done(null, '');
+      const quote = completedThreadQuote(env, condition);
+      return quote ? done(true, quote) : done(null, '');
     }
     default:
       return done(null, '');

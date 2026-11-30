@@ -443,6 +443,44 @@ ARRAY_ACTIVATION = re.compile(
 SEA_VOYAGES = json.loads((ROOT / "content/life/star-sea.json").read_text(encoding="utf-8"))["voyages"]
 
 
+CRAFT_INPUT = re.compile(
+    r"开炉(?!前|后)|起炉(?!前|后)|炼丹(?!术|师|炉|房|材料|配方)|炼器(?!术|师|房|材料)"
+    r"|制符(?!术|师|材料)|炼制(?!材料|配方|方法|过程|所需|之法)"
+)
+CRAFT_DISCUSSION = re.compile(r"询问|请教|如何|怎样|能否|商议|讨论|研究|准备材料|准备日后")
+CRAFT_NEGATION = re.compile(r"不要|暂不|不打算|不急着|不曾|并未|如果|若要")
+CRAFT_RECIPES = {
+    good["name"]: good["recipe"]["output"]["name"]
+    for good in json.loads((ROOT / "content/life/goods.json").read_text(encoding="utf-8"))["goods"]
+    if good.get("recipe")
+}
+CRAFT_GUIDANCE = "请在「炼制」面板选择完整配方和炉数。材料和产出由引擎一并结算。"
+
+
+def craft_input(text):
+    """Direct attempts, as distinct from looking for recipes or talking about the craft."""
+    for clause in re.split(r"[，,；;。！？\n]", text):
+        if (CRAFT_INPUT.search(clause) and not CRAFT_NEGATION.search(clause)
+                and not (CRAFT_DISCUSSION.search(clause) or ASKING_ABOUT.search(clause))):
+            return True
+    return False
+
+
+def named_craft(text):
+    """Route a named one-batch recipe through the normal engine verb."""
+    clauses = [clause for clause in re.split(r"[，,；;。！？\n]", text) if craft_input(clause)]
+    matches = {
+        name for name, output in CRAFT_RECIPES.items()
+        if any(name in clause or re.search(
+            r"炼制\s*[《「]?" + re.escape(output) + r"(?=$|[》」、\s])", clause
+        ) for clause in clauses)
+    }
+    # Ambiguous amounts and commissions need the preview and confirmation of the panel.
+    if len(matches) != 1 or re.search(r"委托|代炼|多炉|[二两三四五六七八九十0-9]+\s*炉", text):
+        return None
+    return {"kind": "craft", "recipe": next(iter(matches))}
+
+
 def protected_action(text):
     """Send actions that require the game rules to their controls."""
     for clause in re.split(r"[，,；;。！？\n]", text):
