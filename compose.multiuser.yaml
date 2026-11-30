@@ -47,6 +47,7 @@ services:
       FRX_DATABASE_URL: postgresql+psycopg://frx_app:${FRX_DB_APP_PASSWORD}@db:5432/frx
       FRX_MIGRATION_URL: postgresql+psycopg://frx:${FRX_DB_OWNER_PASSWORD}@db:5432/frx
       FRX_ALLOWED_HOSTS: ${FRX_HOST:?FRX_HOST 未设置（对外的域名）}
+      FRX_PUBLIC_ORIGIN: https://${FRX_HOST}
       FRX_TRUSTED_PROXIES: 172.31.250.10
       FRX_DATA_DIR: /data
       FRX_LIMIT_COST: ${FRX_LIMIT_COST:-3}

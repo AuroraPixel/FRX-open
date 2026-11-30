@@ -44,7 +44,8 @@ def server(request, tmp_path, monkeypatch, cheap_passwords):
     `store` is the owner's connection, for setting up and looking at every row."""
     monkeypatch.setenv("FRX_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("FRX_AUTH", "on")
-    for name in ("FRX_REGISTRATION", "FRX_TRUSTED_PROXIES", "FRX_ALLOWED_HOSTS", "FRX_LAN"):
+    for name in ("FRX_REGISTRATION", "FRX_TRUSTED_PROXIES", "FRX_ALLOWED_HOSTS", "FRX_LAN",
+                 "FRX_PUBLIC_ORIGIN"):
         monkeypatch.delenv(name, raising=False)
     # A model service nobody listens at: a call fails at once, and the connection is the
     # environment's, so no route can change it under the test.
@@ -394,6 +395,35 @@ def test_behind_a_trusted_proxy_the_forwarded_https_counts(tmp_path, monkeypatch
         _, flags = cookie_flags(register(client, "direct", made_up(), None))
         assert "secure" not in flags
     store.engine.dispose()
+
+
+@pytest.mark.usefixtures("cheap_passwords")
+def test_public_https_origin_and_preview_survive_a_proxy_address_change(tmp_path, monkeypatch):
+    monkeypatch.setenv("FRX_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("FRX_AUTH", "on")
+    monkeypatch.setenv("FRX_REGISTRATION", "open")
+    monkeypatch.setenv("FRX_ALLOWED_HOSTS", "game.example,alias.example")
+    monkeypatch.setenv("FRX_PUBLIC_ORIGIN", "https://game.example")
+    monkeypatch.setenv("FRX_TRUSTED_PROXIES", "10.0.0.2")
+    store = Store(f"sqlite:///{tmp_path / 'public-origin.db'}")
+    app = create_app(store=store, settings=ModelSettings(tmp_path / "m.json"))
+    headers = {**LOCAL, "Origin": "https://game.example", "X-Forwarded-Proto": "https"}
+    word = made_up()
+    with TestClient(app, base_url="http://game.example", headers=headers,
+                    client=("10.0.0.7", 50000)) as client:
+        created = register(client, "proxied", word, None)
+        assert created.status_code == 201
+        assert "secure" in cookie_flags(created)[1]
+
+        # An unauthenticated same-origin cultivation preview reaches the route guard.
+        preview = "/api/play/saves/missing-save/preview"
+        assert client.post(preview, json={"verb": {"kind": "cultivate"}}).status_code == 401
+        for origin in ("http://game.example", "https://elsewhere.example", "null"):
+            response = client.post(preview, headers={"Origin": origin},
+                                   json={"verb": {"kind": "cultivate"}})
+            assert response.status_code == 403
+        assert client.post(preview, headers={"Host": "alias.example"},
+                           json={"verb": {"kind": "cultivate"}}).status_code == 403
 
 
 # ---------------------------------------------------------------------- A-7 cross-site writes
