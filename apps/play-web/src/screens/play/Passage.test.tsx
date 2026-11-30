@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SceneBlock } from '../../contracts';
 import { Passage } from './Passage';
@@ -39,4 +39,23 @@ describe('a journey’s passage', () => {
       time.mockRestore();
     }
   });
+
+  it('returns control even if animation frames stop during a scene change', () => {
+    vi.useFakeTimers();
+    const time = vi.spyOn(clock, 'useShowTime').mockReturnValue(0.5);
+    try {
+      const done = vi.fn();
+      const show = { kind: 'travel' as const, key: '12:b2', turn: 12, scene: scene('mist'), line: '' };
+      const { unmount } = render(<Passage show={show} level="full" sceneUp={false} onDone={done} />);
+      act(() => vi.advanceTimersByTime(7_999));
+      expect(done).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(2_001));
+      expect(done).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      time.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
 });

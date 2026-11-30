@@ -153,6 +153,7 @@ const { plain } = require('../item-use.cjs');
 const actions = require('./actions.cjs');
 const clock = require('./clock.cjs');
 const chronicle = require('./chronicle.cjs');
+const clocks = require('./clocks.cjs');
 const gear = require('./gear.cjs');
 const beasts = require('./beasts.cjs');
 const world = require('./world.cjs');
@@ -765,6 +766,8 @@ async function settle(env, round, { opened = false, rolled = null, probed = null
   // The spoils of the foes felled this round: each loot receipt settles before the fight's, so the
   // fight's receipt stays the last one and carries what they left (fight.loot).
   for (const foe of round.felled || []) {
+    const eased = clocks.react(env, { kind: 'settle', person: foe.id, personName: foe.name });
+    if (eased.length) (round.clocks ||= []).push(...eased);
     const got = await loot(env, foe);
     if (got) (round.loot ||= []).push(got.loot || got);
     // A person's bag holds more by their standing (gear.bag); what came off a named owner is stolen.

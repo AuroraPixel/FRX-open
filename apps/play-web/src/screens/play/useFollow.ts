@@ -93,6 +93,19 @@ export function useFollow(scrollerRef: RefObject<HTMLElement | null>, options: F
     [scrollerRef, endOf],
   );
 
+  const showInBook = useCallback((target: HTMLElement, behavior: ScrollBehavior) => {
+    const scroller = scrollerRef.current;
+    if (!scroller?.contains(target)) return;
+    const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    // Clear the automatic turn anchor before jumping to inline action cards.
+    pinned.current = null;
+    following.current = false;
+    own.current = Math.min(limit, Math.max(0, top - 8));
+    scrollTo(scroller, own.current, behavior);
+    setBehind(false);
+  }, [scrollerRef]);
+
   /**
    * Whether a turn's words fit under its top when the top is at the top of the area: measured from
    * the turn itself, not from where the view is now, which may still be on its way there.
@@ -267,5 +280,5 @@ export function useFollow(scrollerRef: RefObject<HTMLElement | null>, options: F
     anchor.current = { first, height: scroller.scrollHeight, top: scroller.scrollTop };
   });
 
-  return { behind, toEnd, toTurn };
+  return { behind, showInBook, toEnd, toTurn };
 }

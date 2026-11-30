@@ -10,7 +10,7 @@ from frx.auth import LOCAL_USER_ID
 from frx.card_store import CardStore
 from frx.domain import ROOT
 from frx.life import new_life
-from frx.life_turns import priced_actions, protected_action
+from frx.life_turns import craft_input, named_craft, priced_actions, protected_action
 from frx.main import create_app
 from frx.play_state import item_view
 from frx.storage import Store
@@ -93,6 +93,7 @@ def test_free_gate_and_method_changes_refuse_before_reserving_or_consuming(tmp_p
             for words, panel in [
                 ("在静室取冰魄玉髓炼化，凝就玄阴道基，冲击筑基", "冲关准备单"),
                 ("改修《凝霜真解》为主修功法", "功法"),
+                ("取出化神避劫丹残方，取冰魄草四株入炉，开炉炼制化神避劫丹", "炼制"),
             ]:
                 rid = str(uuid4())
                 response = client.post(endpoint, json={"version": before["version"], "input": words, "requestId": rid})
@@ -107,6 +108,40 @@ def test_free_gate_and_method_changes_refuse_before_reserving_or_consuming(tmp_p
     assert protected_action("询问长老如何冲击筑基") is None
     assert protected_action("装备《青锋剑》") is None
     assert protected_action("用旧阵器换取一部功法") is None
+    assert not craft_input("请教长老如何开炉炼丹。")
+    assert craft_input("请教长老炼丹流程，随后开炉炼制聚气散。")
+    assert named_craft("开炉炼制聚气散。") == {"kind": "craft", "recipe": "丹方·聚气散"}
+
+
+def test_free_text_craft_uses_the_engine_and_spends_exactly_one_batch(tmp_path, monkeypatch):
+    monkeypatch.setenv("FRX_AUTH", "off")
+    monkeypatch.setenv("FRX_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("FRX_LIFE_HEARTBEAT", "off")
+    store = Store(f"sqlite:///{tmp_path}/craft.db")
+    store.initialize()
+    records = CardStore(LOCAL_USER_ID, store.sessions)
+    value = archive()
+    data = value["data"]
+    tables = data["state"]["currentState"]
+    tables["4"][0]["0"] += "/天南/越国（越京）"
+    tables["1"].update({
+        "I20": {"0": "I20", "1": "丹方·聚气散", "2": "重要物品", "5": "1"},
+        "I21": {"0": "I21", "1": "青灵草", "2": "材料", "5": "6"},
+    })
+    before = records.write("archives", value["name"], value, 0)
+    with TestClient(create_app(store=store), headers={"X-FRX-Client": "local"}) as client:
+        endpoint = f"/api/play/saves/{data['archiveId']}/turns"
+        rid = str(uuid4())
+        response = client.post(endpoint, json={"version": before["version"], "requestId": rid,
+                                               "input": "开炉炼制聚气散"})
+        events = [json.loads(line[6:]) for line in response.text.splitlines()
+                  if line.startswith("data: ")]
+        assert response.status_code == 200 and events[-1]["event"] == "done", response.text[:400]
+        saved = records.get("archives", value["name"])
+        assert saved["value"]["data"]["state"]["currentState"]["1"]["I21"]["5"] == "3"
+        result = records.request(rid)["settlement"]["receipts"]
+        craft = next(receipt["craft"] for receipt in result if receipt["kind"] == "craft")
+        assert craft["spent"] == [{"name": "青灵草", "count": 3, "unit": "株"}]
 
 
 def test_narrative_only_material_has_no_consumption_receipt():

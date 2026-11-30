@@ -237,7 +237,7 @@ export function PlayPage({ saveId, view }: { saveId: string; view: StateView }) 
   const fallbackCards = choicesAtRest && !pending && currentCards?.length && !historyMatches ? currentCards : undefined;
   const cards = fallbackCards ? { items: fallbackCards } : historyCards;
   const perksUp = (!live || live.status === 'cancelled') && !pending && lastShown ? perksOf(lastShown.blocks) : undefined;
-  const cardList = useCallback(() => scrollRef.current?.querySelector<HTMLElement>('ol[aria-label="抉择"]') ?? null, []);
+  const cardList = useCallback(() => scrollRef.current?.querySelector<HTMLElement>('[data-current] ol[aria-label="抉择"]') ?? null, []);
   const reduced = useMedia('(prefers-reduced-motion: reduce)');
   const smooth = motion === 'full' && !reduced && pins().t === undefined;
   const loadEarlier = useCallback(() => void useTurnsStore.getState().loadEarlier(), []);
@@ -674,7 +674,10 @@ export function PlayPage({ saveId, view }: { saveId: string; view: StateView }) 
               inlineOptions && (options || cards) && choicesHidden && !typing
                 ? {
                     count: options?.items.length ?? cards?.items.length ?? 0,
-                    onShow: () => (optionsRef.current ?? cardList())?.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'auto' }),
+                    onShow: () => {
+                      const target = optionsRef.current ?? cardList();
+                      if (target) follow.showInBook(target, smooth ? 'smooth' : 'auto');
+                    },
                   }
                 : null
             }

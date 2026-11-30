@@ -3,7 +3,7 @@
 // rise in it, then the place's name in brush, with the hour and the weather under it. It gives way
 // to the page once the scene is ready or the loading allowance expires. Weak motion keeps plain fades.
 import type { CSSProperties } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { weatherWords } from '../../lib/weather';
 import { showPin, useShowTime } from './showClock';
 import { PASSAGE, type ShowLevel, type TravelShow, passageAt } from './shows';
@@ -26,12 +26,25 @@ export function Passage({ show, level, sceneUp, onDone }: PassageProps) {
   const [leaving, setLeaving] = useState<number | null>(null);
   const done = useRef(onDone);
   done.current = onDone;
+  const finished = useRef(false);
+  const finish = useCallback(() => {
+    if (finished.current) return;
+    finished.current = true;
+    done.current();
+  }, []);
+
+  // The renderer or an embedded browser can stop delivering animation frames.
+  useEffect(() => {
+    if (showPin() !== null) return;
+    const timer = window.setTimeout(finish, (SCENE_WAIT_SECONDS + p.out) * 1000);
+    return () => window.clearTimeout(timer);
+  }, [finish, p.out]);
 
   useEffect(() => {
     if (showPin() !== null) return;
     if (leaving === null && t >= p.hold && (sceneUp || t >= SCENE_WAIT_SECONDS)) setLeaving(t);
-    if (leaving !== null && t >= leaving + p.out) done.current();
-  }, [t, sceneUp, leaving, p]);
+    if (leaving !== null && t >= leaving + p.out) finish();
+  }, [t, sceneUp, leaving, p, finish]);
 
   // a still takes the new scene to be up by the time the passage may go
   const pinned = showPin() !== null;

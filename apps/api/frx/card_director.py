@@ -345,7 +345,7 @@ def _life_plan():
                "description": "疑点：每条未回收的伏笔一句给玩家看的话和去哪查；没有就给空列表"},
         chapter_evidence={
             "type": "array",
-            "description": "本章的「其他」条件已完成的线头凭据。只引用本次任务列出的编号和结果原句",
+            "description": "本章「其他」或无正式任务条目的剧情任务凭据。只引用本次任务列出的线头编号和结果原句",
             "items": {
                 "type": "object",
                 "properties": {
@@ -393,7 +393,9 @@ LIFE_SECTION = (
     "沉钟泽的试炼、魔道入侵这样的世界大事）：goal写明是哪一关或哪一桩，完成条件里至少一条对着它"
     "（那个境界，或那桩大事的日期、地点）。主角的功法到不了下一个境界时（没写上限的功法只到它那一阶"
     "的境界：一阶炼气、二阶筑基……），这一章先给一条寻到够得着的功法的路（宗门藏经阁、秘境、拍卖、"
-    "前辈所赠）。\n"
+    "前辈所赠）。如果「持有」要求一件目前没有且不在常规物品表的剧情道具，须在疑点里写出"
+    "同一个物品名，并说明去哪里或找谁取得；写「任务」时优先用任务栏已有的标题，"
+    "只有剧情线索的目标写成「其他」并用已经结算的线头核验。\n"
     "【因果】【心结】是主角闯出来的恩、怨、债、诺和亏心事，拿它们写戏：恩可以有人来报，怨可以有人"
     "来寻仇，债主会上门，诺的期限会到。"
 )
@@ -706,7 +708,7 @@ def story_review(plot, facts):
     if index is None or not facts:
         return None
     chapter = plot["chapters"][index]
-    conditions = [c for c in chapter.get("conditions") or [] if c.get("kind") == "其他"]
+    conditions = [c for c in chapter.get("conditions") or [] if c.get("kind") in {"其他", "任务"}]
     if not any(not c.get("evidence") for c in conditions):
         return None
     return state_digest({
@@ -716,9 +718,10 @@ def story_review(plot, facts):
     })
 
 
-def story_review_text(chapter, facts):
+def story_review_text(chapter, facts, marks=None):
     lines = [f"{n}. {c['value']}" for n, c in enumerate(chapter.get("conditions") or [], 1)
-             if c.get("kind") == "其他" and not c.get("evidence")]
+             if not c.get("evidence") and (c.get("kind") == "其他"
+             or (c.get("kind") == "任务" and (_mark(marks, n - 1, c) or {}).get("questMissing")))]
     if not lines or not facts:
         return ""
     return ("逐项核验本章的剧情条件。只在结果明确证明目标已完成时填写 chapter_evidence，"
@@ -728,10 +731,22 @@ def story_review_text(chapter, facts):
             + "\n".join(f"{key}：{result}" for key, result in facts.items()))
 
 
-def attach_evidence(chapter, claims, facts, marks):
+def task_proof(goal, thread, quote):
+    """A missing formal task still needs an overlapping target in the settled matter."""
+    name = re.sub(r"\W", "", goal)
+    fact = re.sub(r"\W", "", thread + quote)
+    length = min(4, len(name))
+    return length >= 2 and any(
+        name[start:start + length] in fact for start in range(len(name) - length + 1)
+    )
+
+
+def attach_evidence(chapter, claims, facts, marks, threads=()):
     """Bind individually verified facts. Return marks for new bindings in this same run."""
     conditions = chapter.get("conditions") or []
     checked = list(marks) if isinstance(marks, list) else None
+    topics = {item.get("id"): _text(item.get("text")) for item in threads
+              if isinstance(item, dict)}
     for claim in claims[:4]:
         if not isinstance(claim, dict):
             continue
@@ -742,11 +757,16 @@ def attach_evidence(chapter, claims, facts, marks):
                 or quote not in facts.get(thread, "")):
             continue
         condition = conditions[n - 1]
-        if condition.get("kind") != "其他" or condition.get("evidence"):
+        kind = condition.get("kind")
+        mark = _mark(marks, n - 1, condition) or {}
+        if condition.get("evidence") or not (
+            kind == "其他" or (kind == "任务" and mark.get("questMissing")
+                            and task_proof(condition["value"], topics.get(thread, ""), quote))
+        ):
             continue
         condition["evidence"] = {"threadId": thread, "quote": quote}
         if checked is not None and n <= len(checked):
-            checked[n - 1] = {"kind": "其他", "met": True}
+            checked[n - 1] = {"kind": kind, "met": True}
     return checked
 
 
@@ -797,11 +817,26 @@ async def fresh_chapter_errors(value, prep, plan, progress, turn):
         return []
     marks = (await engine_progress(value, plot_payload(plot))).get("plot")
     numbers = {c.get("id"): n for n, c in enumerate(plot.get("chapters") or [], 1)}
-    return [
+    problems = [
         f"第{numbers[c['id']]}章「{c.get('title')}」由引擎判断的条件现在就已全部达成，"
         "要改成玩家接下来才能做到的事，不要重复已完成的章节"
         for c in fresh if all_met(c, chapter_marks(marks, c))
     ]
+    play = life_of(value)
+    if play is None:
+        return problems
+    leads = [*(play.get("leads") or []), *((plan.get("life") or {}).get("leads") or [])]
+    sources = [f"{lead.get('line', '')} {lead.get('where', '')}" for lead in leads
+               if isinstance(lead, dict) and lead.get("where") and not lead.get("proven")]
+    for chapter in fresh:
+        checked = chapter_marks(marks, chapter)
+        for i, condition in enumerate(chapter.get("conditions") or []):
+            mark = _mark(checked, i, condition) or {}
+            item = condition["value"]
+            if mark.get("needsSource") and not any(item in lead for lead in sources):
+                problems.append(f"第{numbers[chapter['id']]}章要求未出现的剧情物品「{item}」。"
+                                "请在疑点写明同一物品和获得路线，或更换此条件。")
+    return problems
 
 
 async def engine_progress(archive_value, plot=None):
@@ -1728,7 +1763,8 @@ def build_messages(prep, reason, progress):
         sections[-1:-1] = ([("地域世界书与推进机会", lore)] if lore else []) + life_sections(play, progress)
         if not prep.disabled and prep.plot and prep.index is not None:
             chapter = prep.plot["chapters"][prep.index]
-            review = story_review_text(chapter, completed_story_facts(prep.value))
+            review = story_review_text(chapter, completed_story_facts(prep.value),
+                                       chapter_marks(progress.get("plot"), chapter))
             if review:
                 sections.append(("本章剧情条件的核验", review))
     user = "\n\n".join(f"【{title}】\n{body}" for title, body in sections)
@@ -1801,17 +1837,18 @@ def settle_plan(prep, plan, progress_plot, turn):
         marks = chapter_marks(progress_plot, chapter)
         if life:
             claims = (plan.get("life") or {}).get("chapter_evidence") or []
-            marks = attach_evidence(chapter, claims, completed_story_facts(prep.value), marks)
+            history = life_of(prep.value).get("threadHistory") or []
+            marks = attach_evidence(chapter, claims, completed_story_facts(prep.value), marks, history)
         if written and written.get("rewrite_current") and written["chapters"]:
             # The player went another way: the current chapter follows them, under its own
             # id (a reward is paid once per id), and is not judged this run.
             first, *later = written["chapters"]
             conditions = copy.deepcopy(first["conditions"])
             evidence = {c.get("value"): c["evidence"] for c in chapter.get("conditions") or []
-                        if c.get("kind") == "其他" and c.get("evidence")}
+                        if c.get("kind") in {"其他", "任务"} and c.get("evidence")}
             for condition in conditions:
                 value = condition.get("value")
-                if condition.get("kind") == "其他" and value in evidence:
+                if condition.get("kind") in {"其他", "任务"} and value in evidence:
                     condition["evidence"] = evidence[value]
             chapter.update(title=first["title"], goal=first["goal"], status="进行中",
                            conditions=conditions)
