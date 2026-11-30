@@ -21,6 +21,10 @@ os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 logger = logging.getLogger(__name__)
 
 
+def gpt6_luna(model: str) -> bool:
+    return isinstance(model, str) and model.rsplit("/", 1)[-1].casefold() == "gpt-6-luna"
+
+
 class ModelConfig(StrictModel):
     base_url: str = "https://api.openai.com/v1"
     model: str = ""
@@ -158,6 +162,9 @@ class Gateway:
                 kwargs["extra_body"] = {
                     **(kwargs.get("extra_body") or {}), "thinking": {"type": "disabled"},
                 }
+            elif gpt6_luna(config.model):
+                # LiteLLM rejects non-default temperature for this reasoning model locally.
+                kwargs.pop("temperature", None)
             return await acompletion(
                 model=f"openai/{config.model}",
                 api_base=config.base_url,

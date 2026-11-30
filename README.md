@@ -26,6 +26,8 @@ FRX_DATABASE_URL="sqlite:///$PWD/.frx/play.db" FRX_DATA_DIR="$PWD/.frx" \
 FRX_DATA_DIR="$PWD/.frx" uv run --env-file .env python -m frx.tool_admission
 ```
 
+`gpt-6-luna` 使用 OpenAI 兼容协议。FRX 自动使用模型的默认采样设置，工具准入按服务端连接登记。
+
 测试可用 [本地假模型](tests/mock_provider.py)，它只监听回环地址。
 
 ## 多人部署

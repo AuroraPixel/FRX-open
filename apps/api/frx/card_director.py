@@ -1991,7 +1991,7 @@ class Director:
 
     def server_owned(self):
         """The server runs plot evolution while the evolution model has passed tool admission."""
-        return tool_capable(self.profiles.load("evolution").model)
+        return tool_capable(self.profiles.load("evolution"))
 
     def settings(self, user_id, owned=None):
         records = self.records(user_id)
@@ -2282,7 +2282,7 @@ class Director:
                 if not config.model:
                     raise DirectorError("没有配置剧情演化模型")
                 attempt["model"] = config.model
-                if life and not tool_capable(config.model):
+                if life and not tool_capable(config):
                     raise DirectorSkipped(LIFE_UNADMITTED)
                 engine_plot = prep.plot if prep.plot and not prep.disabled else None
                 progress = await engine_progress(value, engine_plot)

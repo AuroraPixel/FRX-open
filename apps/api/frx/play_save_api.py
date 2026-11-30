@@ -92,7 +92,7 @@ def play_save_router(store, settings, runtime, jobs=None):
 
     @router.get("/creation")
     def creation(ws: Workspace = Depends(workspace)):
-        return creation_options(ws.records, availability(profiles.load("default").model)).wire()
+        return creation_options(ws.records, availability(profiles.load("default"))).wire()
 
     @router.post("/creation/draw")
     async def creation_draw(request: M.DrawRequest, ws: Workspace = Depends(workspace)):
@@ -100,7 +100,7 @@ def play_save_router(store, settings, runtime, jobs=None):
 
     @router.post("/saves", status_code=201)
     async def new_save(creation: M.CreationInput, ws: Workspace = Depends(workspace)):
-        play = availability(profiles.load("default").model)
+        play = availability(profiles.load("default"))
         return (await create_save(ws.records, creation, play)).wire()
 
     # ------------------------------------------------------------ a save's life outside play

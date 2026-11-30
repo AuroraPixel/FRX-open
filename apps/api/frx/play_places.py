@@ -919,7 +919,7 @@ async def ask_model(runtime, user, place, story, action, rules, request_id=None)
     from .card_turns import admission
 
     options = {"temperature": 0, "max_tokens": MODEL_TOKENS}
-    if admission(config.model).get("lowEffort"):
+    if admission(config).get("lowEffort"):
         options["reasoning_effort"] = "low"
     try:
         response = await asyncio.wait_for(

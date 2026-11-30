@@ -6,6 +6,7 @@ story from those receipts. See docs/architecture.md (一回合怎么走, 结算�
 """
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 
 from .card_snapshots import engine_payload, engine_result
 from .domain import ROOT
-from .gateway import ModelFailure
+from .gateway import ModelFailure, gpt6_luna
 
 PILOT_SETTING = "FRX_TOOL_TURNS_V1"
 HIDDEN_BLOCKS = (
@@ -896,15 +897,25 @@ def admission_path():
     return _Path(_os.getenv("FRX_DATA_DIR", ROOT / ".frx")) / "tool-admission.json"
 
 
-def admission(model):
+def admission_key(config):
+    """Tool behavior of a relay alias is verified for its configured endpoint."""
+    model = getattr(config, "model", config)
+    if gpt6_luna(model) and hasattr(config, "base_url"):
+        route = json.dumps([config.base_url, "openai", model], separators=(",", ":"))
+        return "routes", hashlib.sha256(route.encode()).hexdigest()
+    return "models", model
+
+
+def admission(config):
+    group, key = admission_key(config)
     try:
-        return json.loads(admission_path().read_text()).get("models", {}).get(model) or {}
+        return json.loads(admission_path().read_text()).get(group, {}).get(key) or {}
     except (OSError, ValueError):
         return {}
 
 
-def tool_capable(model):
-    return bool(admission(model).get("passed"))
+def tool_capable(config):
+    return bool(admission(config).get("passed"))
 
 
 COMBAT_ENTRY = (

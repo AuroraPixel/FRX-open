@@ -438,7 +438,7 @@ def profile_call(profiles, profile, payload):
     options = {}
     if search:
         max_tokens = min(max_tokens or 2000, 2000)
-        if admission(config.model).get("lowEffort"):
+        if admission(config).get("lowEffort"):
             options["reasoning_effort"] = "low"
     options.update(
         temperature=payload.temperature, max_tokens=max_tokens, timeout=12 if search else 180
@@ -736,18 +736,18 @@ async def plan_turn(
 
                 plan = await before_story(
                     plan, archive_before, reservation["seed"], context.get("knowledge"),
-                    tool_capable(config.model), life,
+                    tool_capable(config), life,
                 )
                 beat = LifeBeat(**plan["life"])
             elif plan.get("route") == "pilot" and plan.get("tools") and not tool_capable(
-                config.model
+                config
             ):
                 if plan.get("mustTool"):
                     reasons = [*plan.get("reasons", []), "当前模型未通过工具准入"]
                     plan = {**plan, "route": "original", "reasons": reasons}
                 else:
                     plan = {**plan, "tools": []}
-            if plan.get("route") == "pilot" and tool_capable(config.model):
+            if plan.get("route") == "pilot" and tool_capable(config):
                 data = archive_before["data"]
                 live_logs = {log.get("id") for log in data.get("logs", [])}
                 if wants_memory((context.get("turnAction") or {}).get("text")) and any(
@@ -795,7 +795,7 @@ def pilot_stream(runtime, records, running, request_id, reservation, archive_bef
         sse=sse,
         metrics=TurnMetrics("pilot"),
         recall=lambda args: recall_memory(runtime.profiles, records, archive_before, args),
-        low_effort_tools=bool(admission(config.model).get("lowEffort")),
+        low_effort_tools=bool(admission(config).get("lowEffort")),
         settle=lambda raw, story, commands: settle_card(
             archive_before,
             commands,

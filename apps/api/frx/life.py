@@ -243,11 +243,10 @@ def month_of(time_text):
     return f"{int(found[1]):04d}-{int(found[2]):02d}"
 
 
-def availability(model):
-    """Whether a save of the cultivation life can be made now: the main turn's model must have
-    passed tool admission (the life's scenes need the engine's turn and its tools)."""
-    if not model:
+def availability(config):
+    """Whether the configured main model can start a cultivation life save."""
+    if not getattr(config, "model", config):
         return M.PlayAvailability(available=False, reason=UNCONFIGURED)
-    if not tool_capable(model):
+    if not tool_capable(config):
         return M.PlayAvailability(available=False, reason=UNADMITTED)
     return M.PlayAvailability(available=True)

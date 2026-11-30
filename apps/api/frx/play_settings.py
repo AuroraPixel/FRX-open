@@ -192,7 +192,7 @@ def director_runs_here(profiles):
     """Whether the server runs plot evolution: card_director's server_owned, which asks whether
     the evolution profile's model passed tool admission."""
     try:
-        return tool_capable(profiles.load("evolution").model)
+        return tool_capable(profiles.load("evolution"))
     except Exception:
         return False
 
@@ -354,6 +354,36 @@ async def check_model(profiles, name, model):
     model = model.strip() or config.model
     if not model:
         raise PlayError(422, "invalid_input", "先写一个模型名")
+    from .gateway import Gateway, ModelFailure, gpt6_luna
+
+    if name != "embedding" and gpt6_luna(model):
+        import asyncio
+
+        from .card_turns import close_stream
+
+        upstream = None
+        try:
+            async with asyncio.timeout(CHECK_SECONDS):
+                upstream = await Gateway.complete(
+                    config.model_copy(update={"model": model}),
+                    [{"role": "user", "content": "答一个字：好"}],
+                    stream=True, max_tokens=512, timeout=CHECK_SECONDS,
+                )
+                answered, finish = False, None
+                async for chunk in upstream:
+                    for choice in chunk.choices:
+                        answered = answered or "好" in (choice.delta.content or "")
+                        finish = choice.finish_reason or finish
+                if answered and finish == "stop":
+                    return {"model": model, "answers": True}
+                raise ModelFailure("模型未返回完整回答。")
+        except TimeoutError:
+            raise PlayError(502, "model_failed", f"「{model}」没有及时返回正文。") from None
+        except ModelFailure as exc:
+            raise PlayError(502, "model_failed", f"「{model}」未通过连接测试。{exc}") from None
+        finally:
+            if upstream is not None:
+                await close_stream(upstream)
     secret = config.api_key.get_secret_value()
     if name == "embedding":
         path, body = "/embeddings", {"model": model, "input": "试"}

@@ -2,9 +2,8 @@
 
 Runs fixed samples against a model profile's model (the main model by default): streamed
 tool calls, several calls in one round, valid arguments and a story that follows the tool
-results. Writes <FRX_DATA_DIR>/tool-admission.json, keyed by model name; the server only
-offers tool rounds to an admitted main model, and runs plot evolution itself only while the
-evolution profile's model is admitted.
+results. Writes <FRX_DATA_DIR>/tool-admission.json, keyed by route for GPT-6 Luna and by model
+name for other models. The server offers tool rounds only to an admitted main model.
 
 It is part of the server package so that it runs wherever the server does, the container
 image included (which carries no tools/). Usage:
@@ -25,9 +24,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .card_profiles import PROFILES, CardProfiles
-from .card_turns import PILOT_PRESET, TOOL_GUIDE, TOOL_SPECS
+from .card_turns import PILOT_PRESET, TOOL_GUIDE, TOOL_SPECS, admission_key, close_stream
 from .domain import ROOT
-from .gateway import Gateway, ModelFailure, ModelSettings
+from .gateway import Gateway, ModelFailure, ModelSettings, gpt6_luna
 
 BAG = "储物袋：I1 补气丸×2（服下后恢复10点法力）；I2 解毒丹×1（解除轻微中毒）。法力10/50，血量100/100，魅力3，物防2。"  # noqa: E501
 NPC = "在场人物：C1 陈老汉，身上带着 I9 补气丸×1。"
@@ -126,19 +125,26 @@ async def stream_round(config, messages, tools, choice, **extra):
         timeout=120,
         **kwargs,
     )
-    text, slots = "", {}
-    async for chunk in response:
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
-        text += delta.content or ""
-        for call in getattr(delta, "tool_calls", None) or []:
-            slot = slots.setdefault(call.index, {"id": None, "name": "", "arguments": ""})
-            slot["id"] = call.id or slot["id"]
-            if call.function and call.function.name:
-                slot["name"] += call.function.name
-            if call.function and call.function.arguments:
-                slot["arguments"] += call.function.arguments
+    text, slots, finish = "", {}, None
+    try:
+        async for chunk in response:
+            if not chunk.choices:
+                continue
+            selected = chunk.choices[0]
+            finish = getattr(selected, "finish_reason", None) or finish
+            delta = selected.delta
+            text += delta.content or ""
+            for call in getattr(delta, "tool_calls", None) or []:
+                slot = slots.setdefault(call.index, {"id": None, "name": "", "arguments": ""})
+                slot["id"] = call.id or slot["id"]
+                if call.function and call.function.name:
+                    slot["name"] += call.function.name
+                if call.function and call.function.arguments:
+                    slot["arguments"] += call.function.arguments
+    finally:
+        await close_stream(response)
+    if gpt6_luna(config.model) and finish not in {"stop", "tool_calls"}:
+        raise ModelFailure("模型回复不完整。")
     calls = []
     for index in sorted(slots):
         slot = slots[index]
@@ -183,8 +189,22 @@ async def follow_through(config):
             ),
         },
     ]
-    text, calls, seconds = await stream_round(config, messages, [], None)
-    ok = not calls and "<content>" in text and "补气丸" in text
+    if gpt6_luna(config.model):
+        text, first, elapsed = await stream_round(config, messages[:2], ["use_item"], "required")
+        if (len(first) != 1 or not first[0].get("id") or first[0]["name"] != "use_item"
+                or first[0]["args"] != {"item_id": "I1", "quantity": 1} or not schema_ok(first[0])):
+            return {"name": "按工具结果写正文", "ok": False, "seconds": elapsed, "calls": []}
+        call = first[0]
+        messages[2]["content"] = text or None
+        messages[2]["tool_calls"][0]["id"] = call["id"]
+        messages[2]["tool_calls"][0]["function"]["arguments"] = call["raw"]
+        messages[3]["tool_call_id"] = call["id"]
+        text, calls, seconds = await stream_round(config, messages, ["use_item"], "none")
+        seconds = round(seconds + elapsed, 2)
+    else:
+        text, calls, seconds = await stream_round(config, messages, [], None)
+    complete = not gpt6_luna(config.model) or "</content>" in text
+    ok = not calls and "<content>" in text and "补气丸" in text and complete
     return {
         "name": "按工具结果写正文",
         "ok": ok,
@@ -290,7 +310,8 @@ async def admit(args):
     path = Path(args.data_dir) / "tool-admission.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     saved = json.loads(path.read_text()) if path.is_file() else {}
-    saved.setdefault("models", {})[config.model] = record
+    group, key = admission_key(config)
+    saved.setdefault(group, {})[key] = record
     path.write_text(json.dumps(saved, ensure_ascii=False, indent=2))
     for r in results:
         print(

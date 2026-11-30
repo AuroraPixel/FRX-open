@@ -586,7 +586,7 @@ class TurnPlay:
             self.name,
             {**payload.model_dump(mode="json", exclude_none=True), **kept},
             self.seed,
-            pilot_default=tool_capable(config.model),
+            pilot_default=tool_capable(config),
         )
         if reservation["status"] != "new":
             raise TurnError("turn_in_progress", "此回合已经开始", 409)

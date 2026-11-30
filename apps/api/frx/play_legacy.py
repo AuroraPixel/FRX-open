@@ -151,7 +151,7 @@ async def eulogize(turn, value, legacy):
     from .card_turns import admission
 
     options = {"temperature": 0.8, "max_tokens": MODEL_TOKENS}
-    if admission(config.model).get("lowEffort"):
+    if admission(config).get("lowEffort"):
         options["reasoning_effort"] = "low"
     try:
         response = await asyncio.wait_for(

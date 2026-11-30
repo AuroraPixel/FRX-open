@@ -2262,7 +2262,7 @@ def life_pilot_stream(runtime, records, running, request_id, reservation, archiv
         sse=sse,
         metrics=metrics,
         recall=lambda args: recall_memory(runtime.profiles, records, archive_before, args),
-        low_effort_tools=bool(admission(config.model).get("lowEffort")),
+        low_effort_tools=bool(admission(config).get("lowEffort")),
         settle=None,
         # move_place's journey stops on the chapter's day as the verb travel does (batch 7)
         plot=storyline(archive_before),
