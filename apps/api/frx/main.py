@@ -9,6 +9,9 @@ Deployment settings, all from the environment:
 - FRX_ALLOWED_HOSTS: host names the server answers besides the loopback ones. In local mode a
   name that is not this machine's own (a LAN address or .local name) also needs FRX_LAN=1, which
   `make run-lan` sets: anyone on the network can then play and use the configured model.
+- FRX_PUBLIC_ORIGIN: the canonical HTTPS origin of a multi-user deployment. When set, requests
+  on that host use this origin for the write boundary and secure session cookie even if the
+  reverse proxy changes address.
 - FRX_TRUSTED_PROXIES: the reverse proxies (addresses or networks, comma separated) whose
   X-Forwarded-Proto and X-Forwarded-For are believed, so that the same-origin check and the
   cookie's Secure flag see the browser's HTTPS and the login throttle the browser's address.
@@ -20,6 +23,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
@@ -75,6 +79,26 @@ def check_hosts(mode, hosts):
         "局域网模式：%s 上的任何人都能打开游戏、改动存档并使用配置的模型（没有登录）",
         "、".join(outside),
     )
+
+
+def public_origin(hosts):
+    """A multi-user site's externally visible HTTPS authority, independent of proxy IPs."""
+    configured = os.getenv("FRX_PUBLIC_ORIGIN", "").strip()
+    if not configured:
+        return None
+    error = "FRX_PUBLIC_ORIGIN 必须是 FRX_ALLOWED_HOSTS 中某个站点的 HTTPS 来源地址"
+    try:
+        origin = urlsplit(configured)
+        if (
+            origin.scheme != "https" or origin.hostname not in hosts
+            or origin.username is not None or origin.password is not None
+            or origin.path not in ("", "/") or origin.query or origin.fragment
+            or origin.port == 0
+        ):
+            raise ValueError(error)
+    except ValueError:
+        raise RuntimeError(error) from None
+    return origin.netloc.lower()
 
 
 def announce(accounts, store):
@@ -167,6 +191,7 @@ def create_app(
     accounts = Accounts(store.sessions)
     configured = os.getenv("FRX_ALLOWED_HOSTS", "").split(",")
     extra_hosts = [host.strip().lower() for host in configured if host.strip()]
+    external_authority = public_origin(extra_hosts) if accounts.on else None
 
     @asynccontextmanager
     async def lifespan(app):
@@ -211,19 +236,22 @@ def create_app(
 
     @app.middleware("http")
     async def local_boundary(request: Request, call_next):
+        authority = request.url.netloc.lower()
+        secure = request.url.scheme == "https" or authority == external_authority
+        scheme = "https" if secure else request.url.scheme
         if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD"}:
             # Cross-site forms cannot set this header; no CORS permission is granted. Signing
             # in and registering are held to the same rule.
             if request.headers.get("x-frx-client") != "local":
                 return refused(request, "请从游戏界面发起操作")
             origin = request.headers.get("origin")
-            if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
+            if origin and origin != f"{scheme}://{authority}":
                 return refused(request, "仅允许同源操作")
         response = await call_next(request)
         # What the request decided about its session cookie (frx.auth, frx.auth_api).
         cookie = getattr(request.state, "frx_cookie", None)
         if cookie:
-            set_cookie(response, cookie, secure=request.url.scheme == "https",
+            set_cookie(response, cookie, secure=secure,
                        lifetime=accounts.lifetime)
         path = request.url.path
         # Built scripts and styles carry a content hash in their names, and so do the font slices
